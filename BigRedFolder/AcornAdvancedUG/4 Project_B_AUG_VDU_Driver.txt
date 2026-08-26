@@ -1,0 +1,393 @@
+vdu4 technical info 13/8/84 11/9/84
+[pages start *DRAFT* Page 104]
+[Handwritten note, top right of first page: "Move this to Advanced Guide."]
+
+40 VDU Driver advanced information - introduction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The information presented in this chapter is mainly for users who wish to write their own code to access the screen and the variables used by the VDU driver. It may also be of interest to users who wish to understand more about the operation of the VDU driver, but is not intended as a complete description of its operation.
+
+It is not necessary to read this chapter to use the built-in functions of the VDU driver - see >>>the preceding chapters in this section instead.
+
+The VDU driver is the main output stream used by the MOS character output routine, OSWRCH. OSWRCH is used by the MOS, languages and filing systems to display their text (and graphics) output. Under most circumstances, user programs should call OSWRCH with VDU output enabled (using *FX3) to use the VDU driver and its commands, but may also call certain VDU driver routines directly as described below. User routines may also be linked into the VDU driver through the "unknown PLOT codes" vector (VDUV - see >>>When the MOS won't do).
+
+Internal and external co-ordinates
+----------------------------------
+
+Positions on the screen are specified in graphics VDU commands by parameters using "external co-ordinates" - numbers in the range 0-1279 (X axis) and 0-1023 (Y axis). These parameters are converted by the VDU driver (or the routines described below) into the "internal (pixel) co-ordinates" it uses to directly indicate the individual pixel (picture element) required on the screen. External co-ordinates are independent of the screen resolution used to simplify using these commands; the conversion process scales them as required.
+
+Internal or pixel co-ordinates are calculated from external co-ordinates as follows:
+
+    - the co-ordinates are adjusted for relative addressing if the PLOT mode MOD 8 is 0-3, by adding the external co-ordinates of the previous graphics cursor position
+
+    - the co-ordinates are adjusted for the graphics origin by adding the graphics origin co-ordinates
+
+    - the co-ordinates are then adjusted for the number of external co-ordinate increments per pixel, as follows:
+
+    Mode      X=       Y=
+
+    0         X/2      Y/4
+    1,4       Y/4      Y/4
+    2,5       X/8      Y/4
+
+    Note that any remainders from these divisions are lost and that negative co-ordinates are rounded down (eg -3/2 becomes -2 not -1 nor -1.5)
+
+VDU variables
+-------------
+
+The VDU variables are a range of locations in main memory (of the I/O processor in a second processor system) that are used by the VDU driver to store non-permanent data such as the current screen mode. They can be read easily from the I/O processor or second processor, using OSBYTE 160 (see >>>Using the *commands).
+
+If the code reading the variables is guaranteed to run in the I/O processor, VDU variables can be read directly from the appropriate memory location. The location to read is <start of vdu variables>+<n>, where <n> is the number of the VDU variable and <start of vdu variables> can be read using OSBYTE 174. <start of vdu variables> is fixed for a given version of the MOS so that it need only be checked once for each machine. It has been fixed at &0300 for all versions of the BBC microcomputer since MOS 1.20, but could possibly change with a future revision of the MOS.
+
+Note that if OSBYTE 160 is used within an interrupt service routine, it may return unreliable results.
+
+VDU variables can also be changed directly by the user's code, but this should be done carefully; wherever possible, you should use the existing MOS facilities (VDU commands, OSBYTE and OSWORD calls) to produce the desired changes, to allow the MOS to check the validity of the new configuration.
+
+The VDU variables vary greatly in usefulness; screen mode and text cursor position are useful from virtually any environment, while variables such as the current PLOT mode and graphics byte pointer are only of limited use, within an unknown PLOT codes routine. The variables are listed in their entirety here for the sake of completeness; the less useful variables are grouped together at the end.
+
+Table of VDU variables
+
+    Variable   Length   Function
+
+    &00        2        Graphics window leftmost column (pixel co-ordinates)
+    &02        2        Graphics window bottom row (pixel co-ordinates)
+    &04        2        Graphics window rightmost column (pixel co-ordinates)
+    &06        2        Graphics window top row (pixel co-ordinates)
+
+    &08        1        Text window leftmost column
+    &09        1        Text window bottom row
+    &0A        1        Text window rightmost column
+    &0B        1        Text window top row
+
+    &0C        2        Graphics origin X (external co-ordinates)
+    &0E        2        Graphics origin Y (external co-ordinates)
+
+    &10        2        Graphics cursor X (external co-ordinates)
+    &12        2        Graphics cursor Y (external co-ordinates)
+    &14        2        Previous graphics cursor position X (pixel co-ordinates)
+    &16        2        Previous graphics cursor position Y (pixel co-ordinates)
+
+    &18        1        Text cursor position column (from left of screen) (but see below)
+    &19        1        Text cursor position row (from top of screen) (but see below)
+
+    &1A        1        Used by GADDR
+
+    &1B-&23             VDU parameters queue
+
+    &24        2        Graphics cursor X (pixel co-ordinates)
+    &26        2        Graphics cursor Y (pixel co-ordinates)
+
+    &28-&49             Workspace for VDU and user routines, except for &38 in teletext modes
+
+    &4A        2        Address at which 6845 is to display the text cursor
+
+    &4C        2        Number of bytes in a character row of the text window
+
+    &4E        1        MSB of address of start of screen memory
+
+    &4F        1        Number of bytes in a character
+
+    &50        2        Address of byte in top left corner of screen
+
+    &52        2        Number of bytes in a character row of the whole screen
+
+    &54        1        MSB of number of bytes used for screen
+
+    &55        1        Screen mode (0-7) - modes 128-135 also given as 0-7
+
+    &56        1        Screen memory usage: 0=20K, 1=16K, 2=10K, 3=8K, 4=1K
+
+    &57        1        Text colour mask for foreground
+    &58        1        Text colour mask for background
+
+    &59        1        Plotting background/foreground**
+    &5A        1        Current graphics PLOT mode (but see below) **
+    &5B        1        PLOT mode used for foreground
+    &5C        1        PLOT mode used for background
+
+    &5D        2        Address of routine to process current VDU command
+
+    &5F        1        Data to be placed in 6845 register 10 on leaving cursor editing
+
+    &60        1        Number of logical colours available in current mode - 1 (0 in teletext modes)
+
+    &61        1        Number of pixels/byte - 1 (0 if a non-graphics mode)
+
+    &62        1        Mask for leftmost pixel in byte
+    &63        1        Mask for rightmost pixel in byte
+
+    &64        1        X co-ordinate of output cursor while cursor editing (but see below)
+    &65        1        Y co-ordinate of output cursor while cursor editing (but see below)
+
+    &66        1        Cursor control flags (set by VDU command 23,16) **
+    &67        1        Dotted line pattern (set by VDU command 23,6) **
+    &68        1        Current state of dotted line pattern **
+
+    &69        1        0 if current colour being plotted is solid, not 0 if it is a pattern **
+    &6A        1        0 if graphics foreground colour is solid, not 0 if it is a pattern **
+    &6B        1        0 if graphics background colour is solid, not 0 if it is a pattern **
+
+    &6C        1        "B1 column" flag: top bit set if there is a cursor movement pending **
+
+    &6D        1        Current graphics foreground colour **
+    &6E        1        Current graphics background colour **
+
+    &6F-&7E    16       Copy of the colour palette
+
+    ** these locations are used differently in the Model B BBC microcomputer
+
+the VDU queue: VDU commands that take parameters are queued by the VDU driver until the command is complete. The queue is stored as variables &1B-&23, with &23 containing the last byte received, &22 the second to last byte, etc.
+
+screen mode: the screen mode is stored as variable &55, in the range 0-7. To determine whether the mode is in fact a shadow mode, you must read the VDU status byte using OSBYTE 117 (bit 4 set = shadow mode).
+
+screen memory size: the number of bytes used for the current screen mode is stored as variable &54 - this is the MSB; the LSB is always 0. Variable &56 contains this information in another form: 0 for the 20K modes, 1 for the 16K modes, 2 for the 10K modes, 3 for the 8K modes and 4 for the 1K modes. Note that neither variable indicates whether shadow memory is being used.
+
+screen addresses: the start address of screen memory can be read from variable &4E, which contains the MSB; the LSB is always 0. The address of the byte which is on the top left of the screen is contained in variables &50-51. Note that the latter variable changes with hardware scrolling.
+
+graphics colours: the current foreground and background colours are stored in variables &6D and &6E respectively.
+
+logical colours available: the number of logical colours available in the current mode is given by variable &60, as <number of colours>-1. In teletext modes, this variable is 0.
+
+colour palette: to read a copy of the current colour palette, read variables &6F-&7E.
+
+graphics cursor co-ordinates: the current graphics cursor position is stored in external co-ordinates in variables &10-13 (X LSB and MSB; Y LSB and MSB) and in pixel co-ordinates in variables &24-27 (X LSB and MSB; Y LSB and MSB). The previous graphics cursor position is stored in pixel co-ordinates only, at &14-17 (X LSB and MSB; Y LSB and MSB).
+
+graphics window: the graphics window definition is stored in pixel co-ordinates as variables &00-07 (left, bottom, right, top extremes).
+
+graphics origin: the graphics origin is stored in external co-ordinates as variables &0C-0F (X LSB and MSB, Y LSB and MSB).
+
+pixels per byte: the number of graphics pixels per display memory byte is given by variable &61, as <pixels per byte>-1. In non-graphics modes, this variable is 0.
+
+dotted line pattern: the dot pattern defined using VDU command 23,6 can be read from variable &67. The current dot pattern being used can be read from variable &68; this will generally be a rotated form of variable &67.
+
+text cursor co-ordinates: the text cursor position is stored as rows and columns from the top left of the screen (not window) in variables &18-19 (X and Y). During cursor copying, these variables contain the position of the input cursor, unless read from an unknown plot codes routine, when they contain the output cursor position.
+
+text window: the text window definition is stored as rows and columns from the top left of the screen as variables &08-0B (left, bottom, right, top extremes).
+
+character size: the number of screen bytes used to display a character is given by variable &4F.
+
+character row size: the number of screen bytes used to display a row of characters across the full screen is given by variables &52-53 (LSB, MSB); the number of screen bytes used to display a row of characters across the text window is given by variables &4C-4D (LSB, MSB).
+
+81 column flag: if there is a text cursor movement pending (see VDU command 23,16), bit 7 of variable &6C will be set.
+
+workspace: variables &28-&49 may be used as temporary variables (ie you may change them as you wish but they may also be changed by the VDU driver), except that variable &38 must not be altered if you are using a teletext mode.
+
+text colour mask: the colour masks used for text foreground and background are stored in variables &57-&58. They are set so that writing the byte to the screen would result in a screen byte entirely in the current foreground/background colour.
+
+PLOT modes: the current PLOT modes used for foreground and background (as set by VDU command 18) are stored in variables &5B-&5C respectively.
+
+VDU routine pointer: the VDU routine that will be used to process the current VDU command is pointed to by variables &5D-&5E (LSB, MSB).
+
+6845 programming: the byte which is used to program register 10 of the 6845 after leaving cursor editing mode (to turn the cursor on again correctly) can be read from variable &5F.
+
+pixel masks: the masks for the leftmost and rightmost pixels within a screen memory byte are stored in variables &62-&63. Bits set in these masks indicate which bits in a screen byte affect the logical colour of the leftmost/rightmost pixel.
+
+output cursor position: during cursor editing, variables &18-19 normally hold the row/column co-ordinates of the input cursor and variables &64-65 the co-ordinates of the output cursor are held in (X and Y), but this position is reversed if the variables are read by an unknown PLOT codes routine.
+
+cursor behaviour flags: the cursor behaviour switches set using VDU command 23,16 can be read from variable &66.
+
+address of cursor character cell: the address of the first screen byte of the character cell containing the text cursor is held in variables &4A-4B (LSB, MSB).
+
+current PLOT mode: if the VDU driver is PLOTing with the foreground colour, variable &59 is 0; if it is PLOTing with the background colour, &59 is set to 8. The PLOT mode being used (eg 2 - AND, 3 - EOR; see VDU command 18 for details) is stored in variable &5A after being AND'ed with &0F - note that this does not indicate whether plotting is with a colour or a pattern.
+
+current graphics byte pointer: the VDU driver routine GADDR stores an offset byte in variable &1A so that (ZMEMG),<offset> is the address of the display memory byte containing the addressed pixel.
+
+solid/pattern fill flags: if the colour currently being plotted is solid, variable &69 will be 0; if it is a pattern, &69 is non-zero. Variable &6A is set similarly for the graphics foreground colour and &6B for the graphics background colour.
+
+reserved variables: variables &6D-6E are reserved for future expansion.
+
+[NOTE: variables &6D-6E are given as the current graphics fore/background colour in the table of VDU variables above].
+
+VDU page zero locations
+-----------------------
+
+The VDU driver also uses locations &D0-&E1 in page zero of main memory (in the I/O processor of a second processor system) for storage of variable information.
+
+    Address   Name      Use
+
+    &D0       STATE     VDU status byte (read only, see OSBYTE 117 for significance)
+
+    &D1       ZMASK     Pixel mask (bits set in this show which bits of the screen memory byte make up the current pixel)
+
+    &D2       ZORA      Text OR mask  ] These bytes are OR'ed and EOR'ed with the rows
+    &D3       ZEOR      Text EOR mask ] making up a character to produce the text colours
+
+    &D4       ZGORA     Graphics OR mask  ] used similarly to &D2-3,
+    &D5       ZGEOR     Graphics EOR mask ] but for graphics
+
+    &D6-7     ZMEMB     Graphics pointer - used for the address contains the address of the first byte of the page of memory containing the graphics point addressed by GADDR (see below)
+
+    &D9-9     ZMEMT     Text pointer - contains the address of the top line of the current text character position
+
+    &DA-B     ZTEMP    ]
+    &DC-D     ZTEMPB   ] Workspace
+    &DE-F     ZTEMPC   ]
+    &E0-1     ZTEMPD** ]
+
+    Note that the names used above have no significance for any of the software in the system; they are simply given here for ease of reference within this and other documents.
+
+    ** this location is used differently in the Model B BBC microcomputer
+
+[Handwritten marginal note, circled, next to the paragraph below: "Ed, are
+all these locations guaranteed for all Project B MOS?"]
+
+
+Other VDU locations
+--------------------
+
+The VDU locations described above may be addressed at any time. The following locations can be addressed directly, but the code doing so must not be in a paged ROM and must be entered via the unknown PLOT codes vector (VDUV). To use these locations from paged ROMs or outside VDUV routines you must take extra steps as described below, since they are normally paged out of the memory map except when using the VDU driver.
+
+    Location        RAM/ROM   Use
+
+    &8400-7FF       RAM       VDU workspace
+    &8800-07        RAM       Current definition of pattern fill 1
+    &8808-0F        RAM       Current definition of pattern fill 2
+    &8810-17        RAM       Current definition of pattern fill 3
+    &881F-17        RAM       Current definition of pattern fill 4
+[presumably &8818-1F for fill pattern 4 above]
+    &8820-27        RAM       Current foreground colour/pattern
+    &8828-2F        RAM       Current background colour/pattern
+    &8830-BF        RAM       VDU workspace
+    &88C0-FF        RAM       Reserved
+    &8900-FF        RAM       Current character definitions for ASCII codes &20-3F
+    &8A00-FF        RAM       Current character definitions for ASCII codes &40-5F
+    &8B00-FF        RAM       Current character definitions for ASCII codes &60-7F
+    &8C00-FF        RAM       Current character definitions for ASCII codes &80-9F
+    &8D00-FF        RAM       Current character definitions for ASCII codes &A0-BF
+    &8E00-FF        RAM       Current character definitions for ASCII codes &C0-DF
+    &8F00-FF        RAM       Current character definitions for ASCII codes &E0-FF
+    &B900-FF        ROM       Default character definitions for ASCII codes &20-3F
+    &BA00-FF        ROM       Default character definitions for ASCII codes &40-5F
+    &BB00-FF        ROM       Default character definitions for ASCII codes &60-7F
+    &BC00-FF        ROM       Default character definitions for ASCII codes &80-9F
+    &BD00-FF        ROM       Default character definitions for ASCII codes &A0-BF
+    &BE00-FF        ROM       Default character definitions for ASCII codes &C0-DF
+    &BF00-FF        ROM       Default character definitions for ASCII codes &E0-FF
+
+To address locations &8400-&8FFF from paged ROMs or routines not entered via VDUV, you must bracket your code with the following extra instructions and make sure that none of this code or the routines that it uses are in the address range &8000-&8FFF.
+
+        LDA &F4
+        PHA       \save id of your ROM or current language
+        ORA #&80
+        STA &F4
+        STA &FE30 \select paged RAM
+        .
+        .         \your code
+        .
+        PLA
+        STA &F4
+        STA &FE30 \restore ROM
+        RTS
+
+        Warning: you must not reverse the order of STA &F4 and STA &FE30 as then the system will lock up if it receives an interrupt between the two instructions.
+
+
+Using VDU routines
+------------------
+
+Routines should not access screen memory directly as this will not cater for shadow display modes, but should use the VDU routines provided. Note that the names used for these routines have no significance for any of the software in the system; they are simply used for ease of reference within this and other documents.
+
+To use these routines from paged ROMs or from routines which are not entered via the "unknown PLOT codes" vector (VDUV), you must bracket your code with the following extra instructions.
+
+        LDA &FE34
+        PHA         \save current memory map information
+        LDA #&08
+        TRB &FE34   \make VDU routines and locations &C000-&DFFF available
+        .
+        .           \user's code
+        .
+        PLA
+        AND #&08
+        TSB &FE34   \restore memory map
+        RTS
+
+If your code uses the VDU locations in the range &8400-&8FFF, you must also bracket the code with the extra instructions described above.
+
+Initialise graphics variables for a new point (&C012) - GADDR - to set up the main graphics variables for a new point, first check that the point is inside the window (using WIND) then if it is, call &C012 (GADDR). The point should be defined using pixel co-ordinates, stored at <start of variables>+X in the following format:
+
+    X LSB
+    X MSB
+    Y LSB
+    Y MSB
+
+GADDR sets up the following:
+
+    ZMEMG - to point to the page of memory containing the screen pixel addressed
+
+    VDU variable &1A (and the Y register) - to point to the pixel within the page, so that the byte containing it can be addressed using (ZMEMG),Y
+
+    ZMASK - to indicate which bits in the addressed byte make up the pixel
+
+    ZGORA and ZGEOR - to provide the correct colour masks for the current display mode and colour/pattern
+
+    X - to point to the scan line within the graphics character cell (this is equivalent to Y AND 7)
+
+GADDR also uses ZTEMP and sets the Accumulator to 0, the Z flag to 1.
+
+Read screen memory (&C000) - to read a byte of screen memory, set ZMEMG and the Y register so that (ZMEMG),Y points to it then call &C000. On return the screen byte will be in A. This call takes 17 cycles (18 if a page boundary is crossed). It is equivalent to LDA (ZMEMG),Y except that it handles the paging needed if the current screen mode uses shadow memory.
+
+Convert co-ordinates to pixel co-ordinates (&C00C) - EIGABS - to convert the external format screen co-ordinates into pixel co-ordinates (correct for the mode and graphics origin), store them at <start of variables>+X the following format then call &C00C (EIGABS).
+
+        X LSB
+        X MSB
+        Y LSB
+        Y MSB
+
+The result is returned in <start of variables>+X.
+
+The VDU driver automatically converts the external format parameters in PLOT commands into internal format before passing them on to the unknown plot code vector, unless the current display mode does not support graphics.
+
+EIGABS uses all registers and flags and ZTEMP.
+
+Write to screen memory (&C003) - to write a byte to screen memory, set ZMEMG and the Y register so that (ZMEMG),Y points to it, load the Accumulator with the byte to write to the screen then call &C003. This call takes 18 cycles and is the equivalent of STA (ZMEMG),Y except that it handles the paging needed if the current screen mode uses shadow memory.
+
+Plot pixel mask (&C006) - PLBYTE - to plot the current pixel mask (ZMASK) using the current graphics colour masks (ZGORA and ZGEOR) at the screen byte addressed by (ZMEMG),Y, call &C006 (PLBYTE). These graphics variables would normally be set up before the call using GADDR. PLBYTE uses ZTEMP, preserving the X and Y registers and the C and V flags.
+
+Plot horizontal line (&C009) - HPLOT - to plot a horizontal line in the current foreground colour (or pattern), call &C009 (HPLOT). You must first store the pixel co-ordinates of the line endpoints in the VDU variables area using the format:
+
+        X LSB
+        X MSB
+        Y LSB
+        Y MSB
+
+One endpoint should be stored starting at <start of variables>+X; the other at <start of variables>+Y. If the Y co-ordinates of the endpoints differ, the leftmost endpoint's Y co-ordinate will be used.
+
+Only those parts of the line that are within the graphics window are plotted. If they are within the window, the endpoints are also plotted.
+
+HPLOT uses all registers and flags and the following memory locations: ZGORA, ZGEOR, ZMASK, ZMEMG, ZTEMP (but not ZTEMP+1), ZTEMPB and ZTEMPC.
+
+This routine is used by the VDU driver for all area filling commands.
+
+Check point is inside graphics window (&C00F) - WIND - to check that a point is within the graphics window, store its pixel co-ordinates at <start of variables>+X in the following format then call &C00F (WIND).
+
+        X LSB
+        X MSB
+        Y LSB
+        Y MSB
+
+On return, the contents of A indicate the point's position relative to the window, with A=0 meaning the point is inside the window and A>0 meaning it is outside, as shown below:
+
+                 |       |
+             9   |   8   |   10
+                 |       |
+          -------+-------+-------
+                 |       |
+             1   |   0   |   2
+                 |       |
+          -------+-------+-------
+                 |       |
+             5   |   4   |   6
+                 |       |
+
+WIND uses ZTEMP, preserves X and sets the N and Z flags according to the result in A. To check that the point was inside the window, you need only test the Z flag.
+
+Update graphics cursor position (&C015) - IEG - if your software moves the graphics cursor (ie independently of the VDU driver routines), you should call &C015 (IEG) to update the graphics cursor position stored for use in relative plots. This call takes the new cursor position (stored in VDU variables &24-27), converts it to external co-ordinates and stores the result in VDU variables &10-13. IEG uses all registers and flags.
+
+Example - the following code fragment duplicates the function of ASCII 25,64-71 (plot a point), illustrating typical use of the WIND, GADDR and PLBYTE calls:
+
+        LDX #&20      \use pixel co-ordinates provided by VDU driver
+        JSR WIND      \check point is inside graphics window
+        BNE END       \outside window so ignore command
+        JSR GADDR     \set graphics variables
+        JSR PLBYTE    \plot point using the graphics variables
+   .END RTS

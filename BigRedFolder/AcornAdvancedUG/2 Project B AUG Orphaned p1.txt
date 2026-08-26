@@ -1,0 +1,39 @@
+NOTE: The first page below "Hardware overview" was a loose page found separately in the source material and has been attached here to preserve it. The ROMs material proper begins on the following page.
+
+************************************
+* SECTION F: HARDWARE DESCRIPTION  *
+*                                  *
+************************************
+
+1 Hardware overview
+-------------------
+
+The BBC Microcomputer System has been specifically engineered to be a high performance, high technology product of outstanding reliability. To achieve this, six new semi-custom integrated circuits have been designed to increase memory capacity, reduce component count, reduce power consumption and simplify the connection of peripherals.
+
+Peripherals which were designed to be used with the BBC Model B Microcomputer will work as long as they use 'legal' software. For example, programs using the soft key buffer as workspace would probably not work, whilst those accessing this region via MOS calls should work without difficulty.
+
+The computer has a 4 bus architecture to reduce loading on individual components and provide the best matching of these components to the system timing characteristics.
+
+The computer consists of two main sections; the computing section and the input/output.
+
+The computing section consists of :-
+
+    1) 65C12 microprocessor
+
+    2) 128K byte of 120ns dynamic memory
+
+    3) Semi-custom memory controller
+
+    4) 1, 1 Megabit ROM
+
+The input/output section consists of :-
+
+1) Semi-custom I/O controller - Controls CPU access to the main I/O components
+
+2) Semi-custom video processor for RGB, television and composite video
+
+3) Semi-custom serial processor for RS423 and cassette interface
+
+4) Semi-custom address multiplexer (CRTC MUX) - Used with the CRT controller to access the screen memory
+
+5) Semi-custom "Wonder Chip" - Provides the multiple bus structure and battery charger

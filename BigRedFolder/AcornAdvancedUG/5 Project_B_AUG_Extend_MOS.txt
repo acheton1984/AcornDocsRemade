@@ -1,0 +1,555 @@
+
+*DRAFT* in the page footer
+pages 133 - 159
+marginal note: "Move to Advanced."
+
+ > wont1 7/8/84 Jon's comments"
+************************************
+* SECTION F: WHEN THE MOS WON'T DO *
+************************************
+
+49 Introduction
+~~~~~~~~~~~~~~~
+
+The MOS has been designed to offer a great deal of flexibility by providing a range of simple commands (the MOS *commands) to reconfigure the hardware and the routines that provide access to it. These provide sufficient versatility to cater for most users, but cannot cater for all the possible applications that users might want.
+
+When it seems that the MOS either doesn't provide a facility you require, or is interfering with your program because of the way it works, you should first check carefully that you cannot reconfigure the MOS to perform the function or prevent the interference, using OSBYTE or OSWORD calls.
+
+If you reconfigure the MOS as required using OSBYTE or OSWORD, you will need to change the way the MOS works at some level. There are two levels you can try:
+
+* change the appropriate MOS routines but continue to use them
+* ignore the appropriate MOS routines - disable the MOS routine(s) (if provided) and write your own routine(s) to interface with the hardware components directly
+
+It is usually simpler and safer to adopt the first approach. To use either solution you will need to write assembly language routines (see >>>Sections R-T for details). The two solutions will now be described in turn.
+
+50 Changing the MOS (interrupts, events and vectors)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The MOS makes extensive use of interrupts from the system VIA, user/printer VIA and the serial interface ACIA to organise its tasks and service important devices, or disable all maskable interrupts. To alter the way in which hardware serviced through interrupt routines behaves, or to make sure that the MOS does not interrupt a crucial process, you can mask some or disable all of these interrupts.
+
+The MOS provides a simple method of adding extra processing to its own handling of certain events through a technique known as event handling.
+
+All the major MOS routines (including all those described above under >>>Using MOS routines) are routed (indirected) through vectors held in RAM. These vectors are initialised to point to the normal MOS routines on any reset (except the filing system vectors, which are only re-initialised on a hard break - CTRL+BREAK) but can be changed to point to your own routines so that the MOS executes your routines instead of, or as well as, its own. This is a very powerful facility but rather difficult to use.
+
+The MOS also uses vectors to provide "hooks" for adding extra user routines rather than replacing/extending existing routines.
+
+???Ed??? Tabulate this some way
+
+OSBYTE 231-3 - Masking interrupts - time criticality, I/O behaviour
+OSBYTE 13-14, change EVENTV - User events - extra processing
+    EVENTV
+OSBYTE 5, change UPTV - User drivers - special devices
+    UPTV
+Changing "system" vectors - extra or alternative processing
+    BRKV,IRQ1V,IRQ2V,
+    CLIV,BYTEV,WORDV,
+    WRCHV,RDCHV,
+    FILEV,ARGSV,BGETV,BPUTV,GBPBV,FINDV,FSCV,
+    NETV,
+    KEYV,INSV,REMV,CNPV
+User calls change USERV, then *LINE, *CODE, *FX1 - tidy extra commands
+    USERV
+Unrecognised VDU and PLOT codes - tidy extra commands
+    VDUV**
+Reserved vectors
+    IND1V,IND2V,IND3V
+
+Note: vectors marked ** are not provided in a second processor.
+
+Interrupts
+~~~~~~~~~~
+
+Interrupts are used extensively on the Eros system to share the microprocessor's time most effectively between the MOS's housekeeping tasks and running a language, utility, filing system or applications program. The latter runs in the foreground, being interrupted for brief periods by the MOS when it needs to perform background tasks such as storing a keystroke, incrementing a clock variable, etc. This sharing of resources has been designed to be almost invisible to the user under normal circumstances, so that the computer appears to have separate resources for foreground and background tasks.
+
+The microprocessor used supports two types of interrupts - non-maskable (NMI) and maskable (IRQ), which are distinguished by being received on two different pins. The difference is that the processor can be instructed to ignore interrupts of the latter type, by executing the set interrupt disable flag (SEI) instruction, and to notice them again by executing the clear interrupt disable flag (CLI) instruction. Non-maskable interrupts cannot be ignored.
+
+NMIs are reserved for use by high-priority systems such as Econet or the disc controller. When it receives an NMI, the processor stores the current program counter and flag register on the stack and immediately performs a JMP (&FFFA), causing execution to continue at &0D00. The routine entered from this location must exit with an RTI instruction (to restore the flags and return to the interrupted code) and preserve the A, X and Y registers.
+
+IRQs are generated by three devices in the computer - the serial interface ACIA, system VIA and user/printer VIA. When the processor receives an IRQ with the interrupt disable flag cleared, it stores the current program counter and flag register on the stack and immediately performs a JMP (&FFFE) instruction to the interrupt service routine. (If the interrupt disable flag is set, IRQs will be ignored until it is cleared, then handled as follows.)
+
+The IRQ interrupt service routine indirects through the IRQ1V vector to a routine that reads the status registers of the serial interface ACIA, system VIA and user/printer VIA in turn, to determine which device issued the interrupt and for what reason. It then translates this information into a call to the appropriate routine. If more than one device has an unserviced interrupt request, the first one interrogated will be serviced first. Having found the device causing the interrupt, the MOS will service the interrupt then return to the interrupted code using an RTI instruction.
+
+The MOS provides routines to service most of the possible IRQ interrupts, as described below. An interrupt for which there is no routine is first passed to the paged ROMs as an "unknown interrupt reason" (annotated: service call); if it is not claimed by a ROM, it is then passed for processing through the second interrupt vector, IRQ2V.
+
+To disable the MOS's processing of IRQ interrupts and substitute your own routine, use *FX/OSBYTE 231-233 (see >>>Using the *commands). Interrupts masked in this way are detected but not interpreted by the MOS, being passed to the paged ROMs or via the IRQ2V vector to a routine supplied by the user, which can service or ignore them as desired. For information on how to identify the source of interrupts, refer to the device manufacturer's data sheets.
+
+Warning: if you mask handling of an interrupt you must provide a service routine to detect and clear the masked interrupt, or the computer will "lock up" when it receives the interrupt.
+
+It is possible to disable all of the IRQs by executing the SEI instruction, but this should not be done for periods of more than 2 milliseconds, as many system housekeeping tasks will be halted for this period.
+
+Changing interrupt handling is not a simple task, and should be done with care.
+
+For details of how to change IRQ1V and IRQ2V and write interrupt routines, see >>>Interrupt vectors, below.
+
+The significance of the interrupts normally serviced by the MOS is as follows:
+
+Serial interrupts with RS423 selected (mask with OSBYTE 232)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+bit 0   receiver interrupt - if there is no receive error (bits 4, 5, 6=0) or any receive error has been masked out with OSBYTE 232, causes a character to be read from the ACIA and put into the RS423 receive buffer (but see OSBYTE 156, 204), causing the RTS line to go high if the RS423 input buffer minimum space has been exceeded. If there is a receive error which has not been masked, the character will be ignored and event number 7 generated.
+
+bit 1   transmitter interrupt - causes a character to be read from the RS423 output buffer or printer buffer if serial printing selected with OSBYTE 3. If the buffer is empty, the RS423 system is flagged as not busy (OSBYTE 191) and transmitter interrupts are disabled and masked using OSBYTE 232.
+
+bit 2   DCD interrupt - will only be set if the RS423 system has been switched to using the cassette connector (OSBYTE 205). Generates event number 7.
+
+bit 3   ACIA not Clear To Send
+
+bit 4   Framing error - receive error (see bit 0)
+
+bit 5   Receiver overrun - receive error (see bit 0)
+
+bit 6   Parity error - receive error (see bit 0)
+
+bit 7   ACIA has unserviced interrupt
+
+Serial interrupts with cassette selected (mask with OSBYTE 232)
+
+bit 0   Receiver interrupt - read data byte from ACIA to memory.
+
+bit 1   Transmitter interrupt - write next data byte from memory to ACIA.
+
+bit 2   Data Carrier Detect interrupt - indicates the end of a data block when skipping to find files or catalogue tape contents.
+
+bit 7   ACIA has unserviced interrupt.
+
+System VIA (mask using OSBYTE 233)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+bit 0   Key pressed - mark key pressed as current key (OSBYTE 120)
+
+bit 1   VSYNC - 50 Hz signal, clock for changing flashing colours and timing out the serial systems. Also generates event number 4.
+
+bit 2   shift register time out - not used by the MOS, passed to paged ROMs/IRQ2V.
+
+bit 3   light pen strobe off screen - not used by the MOS, passed to IRQ2V.
+
+bit 4   ADC conversion complete - read and store conversion (for reading by [OSBYTE] 128) then switch ADC to next channel. Also generates event number 3.
+
+bit 5   Timer 2 timeout - reserved for speech system
+
+bit 6   Timer 1 timeout - 100 Hz clock used to:
+        update system TIME clock
+        increment interval timer (and generate event 5 if it crosses zero)
+        decrement INKEY timer (see OSBYTE)
+        process a SOUND element
+        if a key is pressed, enter it in the input buffer and begin key-repeat processing
+        check ACIA in case transmit interrupts have been disabled by hand-shaking
+        check ADC for a missed interrupt
+
+bit 7   System VIA has unserviced interrupt
+
+Printer/user VIA (mask using OSBYTE 231)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+bit 0   Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 1   Parallel printer strobe - send character to printer if printer output buffer not empty.
+
+bit 2  Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 3  Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 4  Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 5  Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 6  Not used by the MOS - passed to paged ROMs/IRQ2V
+
+bit 7   Printer/user VIA has unserviced interrupt.
+
+Changing Vectors
+~~~~~~~~~~~~~~~~
+
+Vectors are addresses held in RAM that the MOS uses to locate major MOS and filing system routines instead of jumping to their start addresses directly. These addresses are initialised to point to the appropriate routines whenever the system is reset, but may then be changed to point to other routines so that the MOS will execute different code to that provided.
+
+Vectors are provided for two main reasons - they either point to existing routines in constant use and are used to alter how those functions are performed, or do not initially point to useful routines but are used to add extra routines to the MOS (EVENTV, UPTV, USERV and VDUV).
+
+The routine that you change the vector to point to can replace the existing routine entirely or simply act as an extension to it.
+
+The method used to change a vector depends on whether you intend your routine to completely replace or to extend the existing routine. In either case, you should always save the flag register on the stack and disable interrupts (PHP:SEI) before changing the two bytes of the vector, then restore the flag register and re-enable interrupts (PLP:CLI) immediately after.
+
+To totally replace the existing routine, simply load the start address of your routine into the vector location, least significant byte first; your routine should exit with RTI (for BRKV, IRQ1V or IRQ2V) or RTS.
+
+To retain all or part of the existing routine, you should read the current address in the vector and store it in your workspace, then load the start address of your routine into the vector location, least significant byte first. This method also has the advantage of automatically maintaining the link to any other routines which were vectored from that location. Your routine should exit with a JMP (<workspace>) instruction to continue with the old routine, or with RTI (for BRKV, IRQ1V or IRQ2V) or RTS (other vectors) if you do not want to return to the old routine. You must make sure that this initialisation code is only entered once; if it is entered a second time with the vector already changed to point to your routine, the routine will be changed so that it exits by jumping to its own entry point, producing an infinite loop.
+
+If you are using a second processor, altering vectors in the second processor only affects calls to the routine which are originated in that processor, while changing vectors in the I/O processor affects calls to that routine regardless of which processor originated the call. Thus changing the OSWRCH vector (WRCHV) in the second processor will affect output from the current language since the language executes in the second processor, but will not affect output from the filing system, the Help system or MOS commands such as *STATUS, since they execute in the I/O processor. Calls to the MOS in the second processor indirect once through the appropriate vector to routines which pass the MOS command across the Tube for processing by the I/O processor and do not indirect again through other vectors in the second processor. Thus if you change the OSRDCH vector (RDCHV) in the second processor it will affect direct calls of OSRDCH but not indirect calls (such as by calling OSWORD with A=0, which uses OSRDCH).
+
+If the routine that you want to use is in a paged ROM, you must use a special form of vector known as an "extended vector" so that the MOS knows which ROM to page in when the vector is used. To change a vector to an extended vector you must decide its vector number n; if the vector is <vector>, n = (<vector> - &0200)/2, e.g. &020B is vector number 4 (change to base &0200 as appropriate). You must then read the start of the extended vector space (<evs start>) using OSBYTE 160 and place the following information at <evs start> + 3n:
+
+    entry point in ROM (LSB)
+    entry point in ROM (MSB)
+    ROM number (as displayed by *ROMS)
+
+Finally, you should change the vector to show that it should use the corresponding extended vector by setting it to &FF00+3*n.
+
+For example, to set the KEYV vector to point to location &E022 in ROM number 11 (decimal):
+
+Vector  Vector contents  Extended vector   Extended vector contents
+&0208   &FF0B            <evs start>+12    0, &E0, &B
+
+ > wont2 Jon's comments 7/8/84
+
+Events (EVENTV)
+~~~~~~~~~~~~~~~
+
+During interrupt processing, the MOS may detect certain conditions, termed "events". To execute a routine automatically when one of these events occurs, you should change the EVENTV vector (&0220-1) to point to this routine and then enable that event using OSBYTE 14 (see >>>Using the *commands). If you enable more than one event, the routine must be written to recognise the particular event that has caused it to be entered.
+
+Note that the MOS still performs its normal processing before calling the event handling routine.
+
+Events may also be generated using OSEVEN - see >>>Using the MOS routines.
+
+The events and event numbers are as follows:
+
+Event                         Event number
+Output buffer empty           0
+Input buffer full             1
+Character entering buffer     2
+ADC conversion complete       3
+Start of vertical sync        4
+Interval timer crossing zero  5
+ESCAPE event                  6
+RS423 error                   7
+Network event                 8
+User event                    9
+
+To disable handling of a particular event, use OSBYTE 13.
+
+On entry to the event handling routine, A will contain the event number, and X and Y parameters specific to the event as described below. The routine should preserve all registers.
+
+Interrupts will be disabled on entry and should not be re-enabled. MOS routines should be used with care, as many enable interrupts - as a result, an interrupt could occur which caused the event handling routine to be re-entered. If you must use MOS routines that enable interrupts (see >>>Using MOS routines), make the event handling routine re-entrant (e.g. by using stack and registers for storage, not memory locations, or using semaphores). The routine should last no more than two milliseconds.
+
+The events are as follows:
+
+0   Output buffer empty: the last character in the output buffer specified by the contents of X has just been read. The buffer number in X is as follows:
+
+Buffer numbers
+0 = keyboard
+1 = RS423 input
+2 = RS423 output
+3 = printer
+4 = sound channel 0
+5 = sound channel 1
+6 = sound channel 2
+7 = sound channel 3
+8 = speech
+
+1   Input buffer full - the input buffer specified by X was too full to take the character in Y. The buffer number in X is as for event number 0.
+
+2   Character entering buffer - a character (ASCII code in Y) has just been put into the keyboard buffer. (This event is unaffected by the input stream selected.)
+
+3   ADC conversion complete - the ADC channel indicated by Y has just finished conversion.
+
+4   Start of vertical sync - the video signal VSYNC has just gone high. This occurs 50 times a second, at the start of the video flyback. This is the best time at which to change the video ULA or 6845, to avoid screen flicker.
+
+5   Interval timer crossing zero - the interval timer (read and written using OSWORD 3 and 4) has just been decremented to zero. See >>>Using MOS routines for further details of OSWORD 3 and 4.
+
+6   ESCAPE event - the cause of an escape condition has been detected (e.g. ESCAPE has been pressed with escapes enabled - see >>>Using the *commands for details of the escape condition). Note that with this event enabled, the escape condition will not be generated.
+
+7   RS423 error - an RS423 error has been detected by the serial ACIA. The Y register contains the character received, X contains the ACIA status register, shifted one bit to the right. This event will not be generated if the RS423 interrupt has been masked with OSBYTE 232.
+
+8   Network event - a network procedure has been called from another machine. X contains the LSB and Y the MSB of the procedure number requested.???Bruce???
+
+9   User event - this event is reserved for the user and will not normally be generated by the MOS, but may be generated using OSEVEN (see >>>Using the MOS routines).
+
+The user printer driver (UPTV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A printer driver is a routine responsible for removing characters from the printer buffer and sending them to the printer when it is ready. The MOS supports switching between different printer drivers, using *FX5 and *CONFIGURE (see >>>Using the MOS *commands). The printer drivers are defined by a number, as follows:
+
+    0 - printer dump (no output)
+    1 - parallel printer
+    2 - serial printer
+    3 - user printer driver
+    4 - network printer driver (through the Econet vector)
+    5-255 - reserved
+
+The printer dump, parallel and serial printer drivers are contained in the MOS, and will cater for printers with standard parallel and serial interfaces and protocols. To drive a non-standard printer, you must supply a routine vectored from the UPTV vector (&0222-3) then select it by specifying a driver number of 3.
+
+Once selected, the printer driver may be entered under a variety of conditions, with X containing the printer buffer number and Y the printer driver number (as above). If the printer driver number is correct, the driver should perform the function indicated by the contents of A, as follows:
+
+A=0     The driver is entered in this way every 10 milliseconds (unless it has declared itself dormant - see below), to remove the need for the printer to generate interrupts. The driver should poll the printer to see if it is ready to print another character. If the printer is ready, the driver should read a character from the printer buffer using OSBYTE 145 and send it to the printer. If the buffer is empty, the driver should declare itself dormant, using OSBYTE 123 - this allows the user to change printer drivers and reduces time otherwise wasted entering the driver (with A=0) when there are no characters to print.
+
+A=1     The driver is only entered in this way when it has previously declared itself dormant (OSBYTE 123) and one or more characters have since been placed in the printer buffer. The driver should read a character from the printer buffer and send it to the printer. If there are no more characters in the buffer it should exit with the carry flag set, otherwise it should exit with the carry flag clear - this has the effect of making the driver active again.
+
+A=2     An ASCII code 2 has been received by the VDU driver. This can be ignored unless the printer driver is used for shared (e.g. network) printers, where it can be used to claim the printer.
+
+A=3     An ASCII code 3 has been received by the VDU driver. This can be ignored unless the printer driver is used for shared (e.g. network) printers, where it can be used to release use of the printer.
+
+A=4     not used.
+
+A=5     The printer type has just been redefined using *FX/OSBYTE 5. The new printer driver number is in X.
+
+User-defined *commands and OSWORD calls (USERV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The USERV vector (&0200-1) is used to add user-defined *commands to the MOS. When the user commands *LINE or *CODE or the user OSWORD calls (in the range 224-255) are executed, the routine pointed to by USERV is called. The command causing the routine to be entered is indicated by the contents of the accumulator, as follows:
+
+A=0     *CODE <n1>,<n2> (or *FX/OSBYTE 136) has been executed. X contains <n1>, Y contains <n2>. If one or both parameters are omitted, the corresponding registers are set to 0.
+
+A=1     *LINE <text> has been executed. The <text> is pointed to by X (address LSB) and Y (address MSB). The text is terminated by ASCII 13 (CR).
+
+A=224-255   OSWORD has been called with A=224-255. X and Y are as passed to the OSWORD call (the LSB and MSB of the address of the OSWORD parameter block).
+
+User-defined VDU 23 and PLOT codes (VDUV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Commands which are not recognised by the VDU driver, including those reserved for user-defined commands (ASCII 23,28-31; 25,240-255) will be passed to the routine pointed to by VDUV (&0226-7). In addition, any PLOT commands (ASCII 25) sent to the VDU driver in a non-graphics mode will be passed to this routine.
+
+Note: VDUV should always be changed in the I/O processor, as there is no unknown-plot-codes vector in the second processor.
+
+The unknown plot code routine should recognise the type of command from a combination of the accumulator, the carry flag, and whether VDU variable number 97 (&61) shows that the system is in a graphics mode (<>0) or a non-graphics mode (=0):
+
+Graphics, C=0       User-defined PLOT command - A contains the unrecognised PLOT command number (240-255), this parameter and the four co-ordinate parameters are stored in VDU variables 31-35 (as command number, X LSB, X MSB, Y LSB, Y MSB). The co-ordinate parameters are already converted into internal (pixel) co-ordinates.
+
+Graphics, C=1       User-defined ASCII 23 command - A contains the command number (28-31), this parameter and the eight others are stored in VDU variables 27-35.
+
+Non-graphics        PLOT command used in a non-graphics mode - the five plot parameters are stored in VDU variables 31-35. The co-ordinate parameters are NOT converted into internal (pixel) co-ordinates.
+
+Note that other unrecognised VDU commands may be passed through VDUV because they are not implemented in this version of the VDU driver. These commands should not, however, be interpreted by the user, as they are reserved for future expansion.
+
+For further information on VDU commands, variables and routines see >>>VDU driver technical information, in >>>Section ?: Using the VDU driver and advanced information???Ed???
+
+ > wont3 8/8/84 Jon's comments
+Error trapping and breakpointing vector (BRKV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The BRK instruction is handled in a special way by the MOS, being used for error reporting by the MOS, languages and filing systems.
+
+How the MOS handles BRK - in a single-processor system, when the processor executes a BRK instruction, the MOS calculates the address of the byte after the BRK instruction (the error pointer) and stores this in &00FD-&00FE. It then records the socket number of the paged ROM which caused the BRK (this can be read using OSBYTE 186), stores the current stack pointer in &00F0, and offers service call 6 (BRK executed) to the paged ROMs. (This is used by paged filing systems so they can copy their message text into the main memory map so that the language can find it.) The MOS then reselects the current language, enables interrupts and jumps to the routine pointed to by the BRKV vector (&0202-3). On entry, the A, X and Y registers are preserved, and the address of the byte after the BRK is pointed to by &00FD-&00FE.
+
+If you are using a second processor, the BRK may be executed in either processor with differing consequences. If the BRK was executed in the second processor, the Tube operating system calculates the error pointer, stores it, re-enables interrupts and indirects through the BRKV vector - paged ROMs are not informed.
+
+If the BRK was executed in the I/O processor of a second processor system, it goes through the same procedure as a single-processor system, terminating in an IRQ interrupt in the second processor. The second processor then copies the BRK instruction and error message across from the I/O processor into its own memory and executes the BRK. It is then treated as a BRK executed in the second processor.
+
+BRKV and error handling - the BRKV vector is set by the current language when it is initialised, to point to its own error handling routine. If there is no current language, the BRKV vector points to the error handling routine of the MOS command line interpreter (CLI).
+
+Acorn languages and filing systems use the BRK instruction to pass information to an error handling routine and do not expect a return from the routine pointed to by BRKV.
+
+Acorn languages follow the BRK instruction with a single-byte error number and error message text, terminated by a byte of 0, so that the language error handling routine can display these easily.
+
+Acorn filing systems place the BRK instruction, error code and error message on the stack, then execute a BRK instruction to pass this information to the language error handling routine. This allows the paged ROM to pass this information to the language which is paged into the same address space.
+
+The MOS follows the BRK instruction with a single-byte error number and error message text terminated by a byte of 0. If a language is selected, the language error handling routine will handle the error as normal; if there is no language, the message is displayed by the CLI error handler.
+
+Using BRKV  BRKV can be changed to use a different error handling routine (e.g. one that changes to display mode 7 and shows the contents of crucial memory locations), or to implement breakpointing in assembly programs.
+
+When used for error-handling, the BRKV routine should not return, as the return address on the stack is unlikely to be a convenient place to continue execution - the routine should normally exit by enabling interrupts and jumping to the language entry point.???Jon??? When used for applications such as breakpointing, the BRKV routine may return using RTI (not RTS) as long as BRK instructions are always used as follows:
+
+    BRK
+    <1 byte>
+    <valid code>
+
+Interrupt handling vectors (IRQ1V, IRQ2V)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The NMI interrupt is handled by a call to &0D00. This is reserved???Jon??? for use by the disc and Econet filing systems.
+
+All interrupt handling for maskable interrupts (IRQs) is handled by the IRQ1V (&0204-5) and IRQ2V (&0206-7) vectors.
+
+The routine pointed to by IRQ1V is entered when the processor receives a maskable (IRQ) interrupt and the interrupt disable flag is not set.
+
+The routine normally pointed to by IRQ1V polls the serial ACIA, system VIA and user/printer VIA to identify the source of the interrupt. If the interrupt is one of these anticipated system interrupts (see >>>Interrupts, above) and has not been masked using OSBYTE 231-233, its service routine will be called, otherwise the interrupt is passed to the routine pointed to by IRQ2V.
+
+The routine normally pointed to by IRQ2V simply returns to the operating system, i.e. interrupts passed through IRQ2V are ignored.
+
+To change interrupt handling, you should link your service routine to the IRQ2V vector and exit from it by a JMP to the old contents of IRQ2V. If you wish to change how the system processes a system interrupt, you should link your service routine to IRQ2V then mask the interrupt with OSBYTE 231-233. The service routine will need to read the interrupting devices' status registers (using OSBYTE 231-233) to determine the source and nature of the interrupt.
+
+The only good reasons for interfering with the IRQ1V vector are when you wish to have a user interrupt serviced at a very high priority, or wish to alter the order in which the system interrupts are serviced.
+
+MOS command vectors (CLIV, BYTEV, WORDV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The command line interpreter (OSCLI) is used by the MOS to interpret all command lines that begin with an asterisk (preceded by any number of spaces). This routine is indirected through CLIV (&0208-9). On entry, X contains the LSB of the address of the command text and Y contains the MSB of the address. The text is terminated by ASCII 13 (CR). This vector can be used to trap, change or add filing system or MOS commands (but see >>>User-defined MOS commands, above). On return, the modified OSCLI routine need not preserve the registers or the N, V and Z flags, but should preserve the interrupt status.
+
+All OSBYTE commands are indirected through BYTEV (&020A-B), together with certain other commands (such as the CFS motor control). On entry from a *FX command, A contains the command number and X and Y the first and second parameters (or 0, if not specified). On entry from an OSBYTE call, the registers are as passed to the call. This vector can be used to trap, change or add *FX/OSBYTE commands (but see >>>User-defined MOS commands, above). On return, the modified OSBYTE routine should preserve A and any other registers preserved by the MOS version of that OSBYTE call (if appropriate). Note that OSBYTE normally offers unrecognised commands to the paged ROMs (service call 7).
+
+All OSWORD commands are indirected through WORDV (&020C-D). On entry all registers and flags are as in the calling routine. The A register contains the command number, and X and Y point to the parameter block. This vector can be used to trap, change or add OSWORD commands. Note that OSWORD normally offers unrecognised OSWORD commands to the paged ROMs (service call 8) and indirects commands in the range 224-255 through the USERV vector (see >>>User-defined commands).
+
+Input/output vectors (WRCHV, RDCHV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Character input (OSRDCH) from and output (OSWRCH) to the currently selected stream is indirected through the RDCHV (&0210-1, [written &0210-F]) and WRCHV (&020E-F) vectors. OSRDCH reads a character into A from the input stream or returns an error number; C=0 indicates a read, C=1 indicates a read error. OSWRCH writes the character in A to the output stream(s).
+
+These I/O vectors should be changed with extreme caution, as any mistakes will be very difficult to detect or rectify while input or output is corrupt.
+
+The modified input/output routines should conform very closely with the descriptions given for OSRDCH and OSWRCH (see >>>Using the MOS routines).
+
+The following information will be needed to rewrite the routines extensively:
+
+    To determine the input buffer - OSBYTE 177
+    To read from the input buffer - OSBYTE 169
+
+    To determine the output buffer(s) - OSBYTE 236
+    To write to the output buffer(s) - OSBYTE 139
+
+Buffer access vectors (INSV, REMV, CNPV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The MOS uses three vectors to provide access to the routines it uses to access buffers. These can be altered to implement different low-level protocols such as XON/XOFF or provide larger buffers, or called indirectly, as below, to access the buffers independently of the I/O routines. The normal functions are as follows:
+
+The INSV vector (&022A-B) points to the routine used to insert a character in a buffer. On entry, A contains the character and X the buffer number. On exit, A and Y are preserved, and C=1 if the insertion failed because the buffer was full (the calling routine should retry or abandon the character as required).
+
+The REMV vector (&022C-D) points to the routine used to remove a character from a buffer, or to examine a character without removing it. On entry, X contains the buffer number and V=1 to examine (not remove) the next character, V=0 to remove it. On exit, if C=1 the buffer was empty on entry; X is preserved; A contains the character removed or examined.
+
+The CNPV vector (&022E-F) points to the routine used to count the number of characters in a buffer or flush the buffer. On entry, X contains the buffer number and V=1 to flush the buffer, V=0 to count the characters. If V=0 and C=1 the number of spaces left in the buffer will be counted rather than the number of characters. On return, V and C are preserved. For a count operation, X=<count LSB>, Y=<count MSB>. For a flush operation, X and Y are preserved.
+
+These buffer routines are not supplied with entry points in page &FF but they still exit with an RTS, so to use them you must JSR to the address which the vector contains. To do this you must JSR to an instruction which is "JMP (<vector>)" (e.g. JMP (&022C)). This indirect method of calling vectored routines is needed as the processor does not provide a JSR (indirect) instruction.
+
+Filing system vectors (FILEV, ARGSV, BGETV, BPUTV, GBPBV, FINDV, FSCV)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When a filing system is selected (by a reset or a *command such as *ADFS), it changes the contents of the seven filing system vectors to point to the appropriate routines in the filing system code.
+
+These vectors are used whenever the corresponding filing system routines in page &FF (OSFILE, OSARGS, etc.) are called from assembly language, and whenever filing system commands in the current language are executed, and for the majority of filing system *commands. (Filing system *commands may be translated by the MOS into calls to these routines, to implement those common filing system commands - see >>>Using the MOS *commands - offered as unrecognised MOS commands, initially to all the paged ROMs (as service call 4) or finally to the current filing system via the Filing System Control Vector (as control function 3).)
+
+Even if you know the start address of the filing system routine, you should not call the routine directly, since filing systems reside in paged ROMs, which must be paged into the main memory space before the routines they contain can be executed. By calling the entry points in page &FF you allow the MOS to handle the paging needed in a transparent manner.
+
+It should not be necessary for writers of application programs to change the filing system vectors.
+
+Econet vector (NETV)
+~~~~~~~~~~~~~~~~~~~~
+
+NETV (&0224-5) normally points to the routine used by Econet to take control of the system. It can also be used to restrict access to the system by changing NETV to point to your own routine and enabling Econet interception of the major MOS routines with the following *FX/OSBYTE commands - *FX206 (OSBYTE and OSWORD), *FX207 (OSRDCH), *FX208 (OSWRCH) (see >>>Using the *commands).
+
+On entering the routine pointed to by NETV, the contents of A indicates the reason for entering, as follows:
+
+A=0-5   These are commands to the network printer, as described for the user printer driver (UPTV), see above. The Econet printer type is nominally 4.
+
+A=4     OSWRCH has been called. The character to be printed is in Y. On exit, if C=0 the character will be output; if C=1 it will not.
+
+A=5     OSRDCH has been called. On exit, the net should have put the character in A.
+
+A=7     OSBYTE has been called. The contents of the A, X and Y registers to be passed to OSBYTE are stored at &00EF-&00F1. On exit, if V=0 the call will be passed on to OSBYTE; if V=1 it will not.
+
+A=8     OSWORD has been called. The contents of the A, X and Y registers to be passed to OSWORD are stored at &00EF-&00F1. On exit, if V=0 the call will be passed on to OSWORD; if V=1 it will not.
+
+A=13        A line has now been read by OSWORD 0. The net system can now take over OSRDCH.
+
+(Note: the "A=2-5" range overlaps with the individually listed A=4 and A=5 cases in the original - these appear to be the network-printer sub-cases layered on top of the general reason codes. Kept as written in the draft.)
+
+Keyboard vector (KEYV)
+~~~~~~~~~~~~~~~~~~~~~~
+
+The routine pointed to by KEYV (&0228-9) is entered whenever the keyboard is read. The function required is indicated by the carry (C) and overflow (V) flags, as follows:
+
+C=0, V=0    Read the SHIFT and CTRL keys. On exit, N=1 if CTRL is pressed and V=1 if SHIFT is pressed.
+
+C=1, V=0    Scan the keyboard, as described for OSBYTE 121 (see >>>Using the MOS *commands).
+
+C=0, V=1    Service the key-pressed interrupt. Store the internal key number of the new key depressed, as described for OSBYTE 120 (see >>>Using the MOS *commands).
+
+C=1, V=1    Perform regular keyboard processing. If the keyboard has not been disabled (using *FX/OSBYTE 201), once a key depression has been detected, this call is made every 10 milliseconds until there are no more keys depressed. Processing performed includes auto-repeat timing, two-key rollover and handling of SHIFT, SHIFT LOCK, CAPS LOCK and CTRL.
+
+Reserved vectors (IND1V, IND2V, IND3V)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These vectors are reserved for future expansion.
+
+ > cont1 Jon's comments 10/8/84
+51 Controlling Hardware Directly
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+It cannot be emphasised too strongly that, whenever possible, the appropriate MOS routines should be used to control the system hardware so that the integrity of the MOS is not compromised. However, if the MOS either does not support a device that you want to use, or controls it incorrectly for your purposes, you will have to write software to control it directly. Typical examples are using the user port or user devices attached to the 1MHz bus, interfacing a non-standard keyboard or printer, using the ADC to sample fast events, and using the printer port as a general purpose output port.
+
+Although the exact details of such applications are beyond the scope of this guide, the following information should serve as an introduction to this subject.
+
+Note that when you take over a device which already has a defined function (such as using the printer port as an input port), that established function will obviously be lost. In the case of vital devices such as the system VIA, this is very likely to reset or crash the system.
+
+A routine which is intended as a substitute for an existing MOS routine should be linked into the MOS by changing the appropriate vector (see >>>Vectors, above). Such routines should always be loaded into the I/O processor.
+
+Addressing system hardware
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All the major integrated circuits that you might wish to access are controlled through memory-mapped registers that are in the address range &FE00-&FEFF of the I/O processor. To ensure that a program can access these devices even if it is running in the second processor, you should use OSBYTE 150 to read from these devices and OSBYTE 151 to write to them.
+
+The locations and functions of the integrated circuit registers are as follows:
+
+Address  Component  Register            Function
+offset              name       On write           On read
+
+0        6845 CRTC             Address            -
+1            "                 Register file
+
+8        6850 ACIA             Control            Status
+9            "                 Transmit data      Receive data
+
+16       Serial ULA
+
+24       muPD7002              Data latch/start   Status
+25                                                Result MSB (8 bits)
+26                                                Result LSB (4 or 0 bits)
+
+32       Video ULA
+31           " [perhaps 33, not 31?]
+
+48       LS161                 Paged ROM id
+
+64-79    6522 VIA              System VIA
+
+96-111   6522 VIA              User VIA
+96                  ORB/IRB    Output B           Input B
+97                  ORA/IRA    Output A           Input A
+98                  DDRB       Data direction, B
+99                  DDRA       Data direction, A
+100                 T1C-L      T1 low-order latch T1 low-order counter
+101                 T1C-H      T1 high-order counter
+102                 T1L-L      T1 low-order latch
+103                 T1L-H      T1 high-order latch
+104                 T2C-L      T2 low-order latch T2 low-order counter
+105                 T2C-H      T2 high-order counter
+106                 SR         Shift register
+107                 ACR        Auxiliary control register
+108                 PCR        Peripheral control register
+109                 IFR        Interrupt flag register - read/write
+110                 IER        Interrupt enable register - read/write
+111                 ORA/IRA    As ORA/IRA above but no handshaking
+
+128      WD1770     ???Martin???
+
+160      6854 ADLC  CR1/SR1    Control reg 1      Status reg 1
+161                 CR2/SR2    Control reg 2/3    Status reg 2
+162           TxFIFO/RxFIFO    Transmit FIFO continue  Receive FIFO
+163           TxFIFO/RxFIFO    Transmit FIFO terminate Receive FIFO
+
+The sound chip (76489) is addressed via the system VIA using a route known as the "slow databus". To write a byte to the slow databus, disable all interrupts (SEI), set port A to output, then write the data to port A. To make the sound chip read from the slow databus (when it contains valid data), enable the sound chip by writing 0 to port B; wait for at least a few microseconds, then disable it again by writing 8 to port B and re-enable interrupts (CLI). (If you use OSBYTE 151 for these write operations as recommended, no extra wait will be needed.)
+
+Addressing the 1MHz bus
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Devices on the 1MHz bus are memory mapped, in the address range &FC00[-&FF] of the I/O processor. These locations should be read or written using OSBYTE calls 146-149 (see >>>Using the *commands). For details of recommended protocols and interfacing to the 1MHz bus, see "BBC Microcomputer Application Note No. 1 - 1 MHz Bus" (Acorn part number 407000).
+
+Device descriptions
+~~~~~~~~~~~~~~~~~~~
+
+Device     Usual role                         Further information
+6845 CRTC  reads video memory,                Motorola data sheet
+           provides cursor and video timing
+
+6850 ACIA  serial interface                   Motorola data sheet
+                                              OSBYTE 156
+
+Serial ULA serial interface                   (Acorn - not documented)
+
+Video ULA  translates screen memory contents  Acorn,
+           to colour signal                   OSWORD 12 (OSBYTE 154)
+
+LS161      paged ROM select register          Texas Instruments data sheet
+           (languages, filing systems etc)
+
+6522 VIA   (System) - various                 Motorola data sheet
+           (User) - parallel printer, spare
+
+1770       floppy disc drive controller       Western Digital data sheet
+
+6854 ADLC  Econet controller???Martin provided??? Motorola data sheet
+
+muPD7002   analogue interface                 NEC data sheet
+
+76489      sound chip                         Texas Instruments data sheet
+
+Guidelines for software writers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+???Ed??? (no text in the original)
+
+Marginal query in the original: "Which is correct, 76488 or 76489? (see this & previous page)"

@@ -1,0 +1,494 @@
+[Handwritten note, top right: "Move to Ad"]
+
+4 Overall structure of paged ROMs
+----------------------------------
+
+Paged ROMs must always contain two types of information: a ROM header and service code. They may also contain language or filing system code or ROM filing system files. The header and service code must always be present; language/filing system/files need not be present.
+
+    &8000
+        -----------------------------
+        |  Paged ROM header         |
+        -----------------------------
+        |  Service code             |
+        -----------------------------
+        |  Language,                |
+        |  Filing system, or        |
+        |  Files                    |
+        -----------------------------
+
+The header is used by the MOS to identify and address the functions provided by the ROM; the service code is used to allow the ROM to claim resources and respond to requests from the MOS or other ROMs, while the rest of the ROM provides programming or filing system facilities. ROMs may in fact be both a language and a filing system, as long as the correct header and service code are provided.
+
+Each of these components will now be described in turn.
+
+5 ROM header
+------------
+
+The ROM header which starts at address &8000 consists of the following information. Certain parts are only required for particular ROM types, but the service entry, copyright header (&00, &28, &43, &29) and copyright offset (in &8007) should always be present.
+
+    Location    Contents
+    &8000       &4C (ie JMP)
+    &8001-2     language entry address (LSB, MSB)
+    &8003       &4C (ie JMP)
+    &8004-5     service call entry address (LSB, MSB)
+    &8006       ROM type flag
+    &8007       offset from &8000 to start of copyright message
+    &8008       version number in binary (optional)
+    &8009-      title string, displayed when selected as a language and
+                by *ROMS
+    &80aa-bb    &00, &28, &43, &29, rest of the copyright message
+    &80cc-dd    &00 followed by an optional version string
+    &80ee-ff    optional second processor relocation address (4
+                bytes, LSB-MSB)
+
+The language entry address is called by the MOS after initialising the ROM as a language or copying it across to the second processor, to start up the language. This should be set to &000000 (and ROM type bit 6 to 0) if the ROM does not contain a language. If the language is designed to be relocated into a second processor, the entry address should be that after relocation???Jon??? If the microprocessor does not execute 6502 instructions, the significance of the JMP and entry address depends on the operating system running in the second processor.???Jon???
+
+The service call address is the entry address called by the MOS whenever it wishes the ROM to provide a service. All ROMs should have service code and so have a service call entry address.
+
+Note that the service entry instruction (&8003-5) and service routines should be written using 65Cx2 instruction, regardless of the microprocessor used in any second processor fitted.
+
+The ROM type flag indicates a variety of information about the ROM, as follows. All ROMs should have one, although bits 6-0 are only significant for languages.
+
+    bit 7 = 1       ROM has a service entry (all ROMs should)
+    bit 6 = 1       ROM is a language
+    bit 5 = 1       ROM is a language assembled to run in the second
+                    processor, at a different address (service routines
+                    always run in the I/O processor)
+    bit 4           not used
+    bits 3-0
+                    0000    6502 code other than BASIC
+                    0010    6502 BASIC
+                    1000    Z80 code
+                    1001    32016 code
+                    (other values are reserved for future expansion)
+
+The copyright message must be provided in all ROMs, as it is used to recognise that there is a ROM in that socket. It must be in the format &00, &28, &43, &29 <any text> &00.
+
+The ROM title string is displayed by the MOS when the ROM is selected as the current language and when the ROMs are listed using *ROMS. Note that this has no other significance eg it need not be the same as the *command used to select the ROM or used in a *HELP command (although it will usually be similar to make the user's life simpler).
+
+The second processor relocation address is only used in a second processor system if the ROM is a language and bit 5 of the ROM type is set. It specifies the location to which the ROM should be copied in the second processor (ie instead of starting at &8000 in the I/O processor, it will start at <relocation address> in the second processor). The language code should be assembled to run at the address it will be at after relocation; the significance of the language entry point depends on the operating system running in the second processor: currently, it adds the entry address to the relocation address, ie treats the entry address as an offset.???Jon my guess??? The service code should still be assembled to run in the I/O processor.???Jon how does MOS transfer control to code in the 2nd proc???
+
+6 ROM service code
+------------------
+
+Paged ROMs may be requested by the MOS, user programs or other ROMs to perform various functions, such as claim workspace, execute an unrecognised *command or respond to BRK. These functions are termed services and are requested by the MOS paging each ROM in turn and calling the ROM service call entry, with A = <service type>, X = <ROM number>, Y = <optional parameter>.
+
+User programs and paged ROMs can request services using OSBYTE 143 with X=<service type>, Y=<optional parameter> or the equivalent *FX command. The service types and parameters are described in detail below.
+
+If a service call returns a parameter, it will do so in Y.
+
+Paged ROMs are offered services in strict order of priority of the socket they are in, with the sockets having the following priority order:
+
+    (0 - MOS kernal)
+    1 - EDIT
+    2 - BASIC
+    etc
+    .
+    .
+    .cart???Jon/Martin???
+
+The part of the ROM that provides services is called the service code, and is entered at the address specified by the service address in the header.
+
+Paged ROMs should usually preserve the A, X and Y register contents unless they claim the service call. A ROM can however stop the service call being offered to subsequent ROMs by setting A=0 to "claim" the service. They should always exit by an RTS unless the ROM wishes to take major action (such as selecting itself as the current language), in which case it should claim the service call and issue the correct OSBYTE call (142, for a language) to do so.
+
+A ROM's service code should check the service type on entry and ignore calls that the ROM does not respond to by returning (RTS) immediately. ROMs may make full use of the operating system during a service call, including issuing their own service calls, by using OSBYTE 143.
+
+type    function
+
+0       nothing required. ROMs should set the service type to 0 if they have satisfied the service request
+
+1       indicate static workspace required. This call is made by the MOS when the computer is reset, to determine how much static workspace the ROMs will require. Static workspace should only be used by filing systems. It always starts at &0E00 in the I/O processor and is shared by all paged ROMs, although only one can use it at a time. Since the start address of static workspace is fixed, it is easier to write code to use static workspace than dynamic workspace (see service call 2). ROMs should normally indicate static workspace requirements in hidden RAM, in response to service call 33 and ignore service call 1, since this will leave more main memory free for the user. Service call 1 is still made by the MOS to allow use of ROMs designed for use with earlier versions of the MOS and to allow ROMs to request static workspace in main memory, if there is insufficient room in hidden RAM (which is very unlikely).
+
+If the ROM responds to service call 1, it should check whether the current upper limit contained in Y is sufficient for its needs (eg if Y=&0F then &0E00-&0EFF will be reserved); if it is not, the ROM should set Y to the upper limit it would require. The workspace is actually claimed using service call 10 (see below).
+
+This service call should not be claimed.
+
+2       claim dynamic workspace. This call is made by the MOS, to allow each ROM to claim exclusive use of 1 or more pages of memory in the I/O processor. The start address of these pages is not known when the ROM code is assembled, so that using it is more laborious than using static workspace (see service call 1); the ROM must address locations in its private workspace indirectly, using the page pointer stored in &0DF0+<n>.
+
+ROMs should normally claim dynamic workspace in hidden RAM in response to service call 34 and ignore service call 2, since this will leave more main memory free for the user. Service call 2 is still made by the MOS to allow use of ROMs designed for use with earlier versions of the MOS and to allow ROMs to claim dynamic workspace from main memory, if there was insufficient room in hidden RAM. (See service call 34.) A ROM can detect whether the latter is the case by reading &0DF0+<n>; if this is 0, workspace has not yet been claimed from hidden RAM and so should be claimed from main memory.???Jon is this last bit correct???
+
+ROMs responding to service call 2 should store Y at &0DF0+<n> where <n> is the ROM socket number. Y is the number of the first page of dynamic workspace available to it. The ROM should then increment Y by the number of pages it requires and exit. This service call should not be claimed.
+
+Among the information that the ROM should store in its private workspace is a flag indicating whether it is the current owner of the static workspace.
+
+3       initialise filing system, with boot option. This call is made by the MOS to initialise or re-initialise a filing system after a soft break or reset.
+
+After a soft break (BREAK), the current filing system is re-initialised by offering service call 3 to the appropriate ROM only. After a reset, the MOS attempts to initialise the default filing system as defined by *CONFIGURE FILE, by offering service call 3 to the appropriate ROM only. If this fails and no key is pressed, the MOS initialises the CFS by offering it service call 3. Only if a key is pressed will the MOS offer service call 3 to all paged ROMs in turn as normal.
+
+Filing system ROMs should scan the keyboard and only initialise if no keys are pressed or the key defined to select that filing system is pressed. If a filing system initialises itself, it should claim the service call before exiting. If the Y register on entry is 0, when the filing system initialises it should attempt to *RUN, *LOAD or *EXEC the defined boot file (according to the *OPT4 switch setting it has stored in its workspace).
+
+4       execute unrecognised *command. When a *command is not recognised by the MOS, it is first offered to the paged ROMs as service call 4.
+
+The command text is in ASCII, starting at location (&F2),Y and ending with &0D. Any leading asterisks or spaces will have been removed from the command text.
+
+Filing systems and languages should check the text and select themselves if appropriate. On return from the service call selecting it>>>>, a filing system should claim the service call then exit (the OSBYTE call to select a language does not return).
+
+This service call also provides an easy way for the user to access facilities in a utility ROM, by executing extra *commands that it alone recognises.
+
+If the service call is not claimed, the command is offered to the current filing system through the filing system command vector as call 3. A filing system should not claim *commands that it recognises from this service call (except for its selection command), but should wait for the command to be offered via the filing system command vector (call 3). This is to ensure that the correct (current) filing system receives the commands.???Jon is this the reason???
+
+(Many filing system *commands are not offered through this service call but are translated by the MOS into the appropriate call through the filing system control vector.)
+
+5       handle unrecognised interrupt. When an interrupt is received which is not handled by the MOS (through IRQ1V) or has been masked (OSBYTE 231-233), it is offered by the MOS as service call 5.
+
+ROMs which are meant to service interrupts should poll any devices they are meant to service to check whether they should service the interrupt. If a ROM services the interrupt, it should claim the service call 0 and return with RTS (not RTI).
+
+If the interrupt is not claimed, it is indirected via IRQ2V.
+
+6       BRK. A BRK instruction has been executed, usually signifying an error. This call is only made by the MOS when a BRK has been executed, to inform the paged ROMs, then the error is indirected via BRKV (usually to the current language's error handler).
+
+Location &00F0 contains the stack pointer value immediately after the BRK was executed and &00FD-&00FE point to the byte after the BRK (usually the error number). The paged ROM which was active when the BRK occurred can be read using OSBYTE 186; data can be read from it using OSRDRM. (Paged ROMs normally copy the BRK, error code and message into the main memory then execute the BRK there, so that OSRDRM is not needed to read the message.) The ROM should preserve Y unless it claims the service call.
+
+7       execute unrecognised OSBYTE call. The MOS has received an OSBYTE call (or *FX command) which it does not respond to. The A, X and Y register contents passed to OSBYTE are stored at &00EF-&00F1.
+
+???Jon can you please advise me which OSBYTE calls are unrecognised, as opposed to undocumented: 24-111; 115-116; 164; ???
+
+8       execute unrecognised OSWORD call. The MOS has received an OSWORD call in the range 16-223 or an OSWORD call 7 (SOUND command) with a channel number in the range &2000-&FFFF. The A, X and Y register contents passed to OSWORD are stored at &00EF-&00F1.
+
+(OSWORD calls 224-255 are passed to the USERV vector instead.)
+
+9       *HELP command. This call is made by the MOS. Whenever a *HELP command is executed, service call 9 is made to allow paged ROMs to output help text specific to the software they contain.
+
+The rest of the text after *HELP is in ASCII, starting at the location pointed to by (&00F2),Y and terminated by &0D. The ROM should check this text; if it is blank it should display its name and a list of the HELP keywords it will respond to. If the help text is not blank, the ROM should check each word in the text to see if it exactly matches one of its keywords. If the text matches a keyword, the ROM should display the corresponding help information, if it does not, the ROM should ignore the call. Service call 9 should not be claimed.
+
+Note that the HELP system (also accessed using *HELP) responds to service call 9 but does most of its processing in response to service call 24.
+
+10      release static workspace. The static workspace in main memory (&0E00-&nnnn) and hidden RAM (&C000-&nnnn) can only be used by one ROM at a time. This call is made by a ROM which is not the current owner of static workspace but wants to use it. It should only be made by a filing system when it is selected as the current filing system.
+
+On receipt of this service call, the current owner should copy any valuable information from the static workspace to its own private workspace, update the flag which it keeps there so that it "remembers" that is no longer owns the static workspace and then exit, claiming the call. The ROM that requested the static workspace can use it when control returns to it from the service call.
+
+11      ability to cause NMIs released. Only one ROM can use the NMI space at a time. This call is made by the current owner when it releases the NMI space, so that the previous owner can reclaim its use (using service call 12); this ROM should set Y to the id of the previous owner (which it stored when it claimed NMIs) before making the call.
+
+On entry, the Y register contains the ROM socket number of the previous owner; the ROM should check this against its own id (in the X register and in &00F4), to check whether it is the previous owner and reclaim NMIs (with service call 12) if it is and wants them.???Jon why can't some other ROM claim them at this stage???
+
+12      release NMIs. This service call is made by a ROM that wants ownership of NMI space but is not yet the current owner.
+
+The ROM claiming NMIs should set Y=&FF then make service call 12.
+
+On receiving this call, the current owner should save any valuable data (code) in the NMI space to its private workspace, claim the service call, set Y to its own id (contained in X and &00F4) then exit. ROMs which are not the current user should do nothing.
+
+The ROM claiming NMIs should store the id of the previous owner (returned in Y) in its private workspace for use later when releasing NMIs again (see service call 11).
+
+13      return data pointer for ROM filing system. The ROM filing system makes this service call to check which ROMs contain RFS files.
+
+On entry, Y contains 15 minus the socket number of the next ROM to be scanned. If the ROM does not contain RFS files it should not respond to this service call. If it does contain RFS files and 15-Y is less than X (ie the current ROM id) it should ignore the call, otherwise it should claim the call, store 15-X in location &00F5 and store a pointer to the start of the RFS data it contains in locations &00F6 (LSB) and &00F7 (MSB).
+
+14      read byte for ROM filing system. After initialising a ROM with service call 13, the RFS issues this service call to read a byte from the initialised ROM.
+
+A ROM should only respond to this call if it contains RFS files and the contents of location &00F5 is equal to 15 - its ROM id (in X). It should claim the call, read the byte addressed by (&00F5),Y and return it in Y.
+
+15       warning - filing system change imminent. This call is issued by a filing system when it is initialising, after it has changed the filing system vectors. The main response by other ROMs will be by the current filing system, which should typically have to take actions such as???Jon what is this for???
+
+16      warning - filing system change imminent - SPOOL/EXEC files about to be closed. This call is issued by a filing system before it closes files that were opened with *SPOOL or *EXEC, to allow ROMs using them to close them gracefully.
+
+ROMs should take this opportunity to tidy up any open files. If they want the files left open, they should claim the service call.
+
+17      font implosion/explosion. This service call was issued by the MOS on previous BBC microcomputers to warn of changes in the operating system high water mark caused by using OSBYTE 20, but will not be issued in the Eros system.
+
+18      restart filing system. This service call can be used to initialise a filing system without issuing operating system commands.
+
+On entry, Y contains the filing system number to re-initialise (see >>> Section ?: Filing systems). The filing system ROM which has this filing system number should claim the call and restore all files which were open when it was shut down.
+
+21      polling interrupt for paged ROMs. This service call is made 100 times a second by the MOS if OSBYTE 22 has been used to request paged ROM polling.
+
+24      interactive HELP call. This call is made by the MOS when it executes a *HELP command, after making service call 9.
+
+The help request text after *HELP is in ASCII, starting at the location pointed to by (&00F2),Y and terminated by &0D.
+
+This service call is intended for the HELP system, which responds by checking the help request text. If this text is non-blank, it matches it against keywords in the help database and outputs the appropriate help information. If the text is blank, the help system simply exits.
+
+This service call is not claimed by the help system and should not be claimed by any other ROMs.
+
+33      indicate static workspace in hidden RAM. This call is made by the MOS when the computer is reset, to determine how much static workspace the ROMs will require in hidden RAM. This workspace starts at location &C000 in the hidden RAM in the I/O processor and is shared by all paged ROMs, although only one can use it at a time. Since its start address is fixed, it is easier to write code to use static workspace than dynamic workspace (see service call 34).
+
+Static workspace should only be requested by filing systems.
+
+On entry, Y is set to the highest page currently reserved for static workspace. In response to service call 33, filing system ROMs should check whether the upper limit indicated by Y is sufficient; if it is not, the ROM should set Y to the upper limit it requires. The highest upper limit that may be requested is &DB (giving static workspace of &C000-&DBFF). In the unlikely event that there is not enough room for the static workspace required in hidden RAM, the ROM must remember this and indicate the space required in response to service call 1, which is made subsequently by the MOS.
+
+The workspace is actually claimed using service call 10.
+
+For information on using hidden RAM, see ???Jon is it paged in automatically, or call for it by writing to paged ROM select register???
+
+34      claim dynamic workspace in hidden f/s RAM. This call is made by the MOS, to allow each ROM to claim exclusive use of 1 or more pages of memory in hidden RAM. The start address of these pages is not known when the ROM code is assembled, so that using it is more laborious than using static workspace (see service call 33); the ROM must address locations in its private workspace using the start page pointer stored in &0DF0+<n>.
+
+ROMs should ideally ignore service call 2 and claim dynamic workspace in hidden RAM using this call, since this will leave more main memory free for the user, but service call 2 is still made by the MOS to allow use of ROMs designed for use with earlier versions of the MOS and to allow the ROM to claim workspace from main memory if it must.
+
+On entry, ROMs should store Y at &0DF0+<n> where <n> is the ROM's id (in X on entry and &00F4). Y is the number of the first page of dynamic workspace available to it in hidden RAM. The ROM should then increment Y by the number of pages it requires and exit.
+
+If the ROM requires more pages of dynamic RAM than are left in hidden RAM, (the highest page available is &DB) it should store a 0 in &0DF0+<n> and not increment Y. It must then claim the pages required from main memory, in response to the subsequent service call 2.
+
+???Jon must a ROM wait for service call 2? Why can't it respond to 34, check if Y is over the top in hidden RAM and if so, start using main memory???
+
+This service call should not be claimed.
+
+ROMs must address locations in their private workspace using the page pointer held in &0DF0+<n>.
+
+Among the information that the ROM should store in its private workspace is a flag indicating whether it is the current owner of the static workspace.
+
+35      this is top of static workspace. This call is made by the MOS to tell ROMs (especially filing systems) what the top of hidden RAM static workspace is set to.
+
+The page number of the last page used for static workspace is in Y???Jon or first free page???. Filing system ROMs should store this information so that they can use all of the static workspace (eg for buffers) when they claim ownership.
+
+This call is made after service calls 33 and 34. It should not be claimed.
+
+36      dynamic workspace requirements. This call is made by the MOS to determine how much dynamic workspace will be claimed in hidden RAM, so that the MOS can allocate the maximum amount of static workspace in hidden RAM or decide that dynamic workspace must be obtained from main memory rather than hidden RAM.???Jon does this mean it won't offer 34 if no space???
+
+ROMs should decrement Y by the number of pages of dynamic memory they will claim in response to service call 34.
+
+This service call should not be claimed.
+
+37      tell MOS filing system name and information. This call is made by the MOS on reset to update its filing system information.
+
+Filing system ROMs should copy the following 11 bytes of information into the memory locations starting at (&F2),Y and increment Y by 11 and exit.
+
+    Bytes 1-8:      filing system name, ending with a space
+                    (ie longest legal name is 7 characters)
+    Byte 9:         lowest legal handle used by this filing system
+    Byte 10:        highest legal handle used by this filing system
+    Byte 11:        filing system number
+
+For the significance of this information, see >>> Section ?: Filing Systems
+
+38      close all files. This is a call issued by the MOS after a reset.???Jon when else???
+
+A filing system ROM should select itself as the current filing system, close any files that it has open, then exit. Other ROMs should ignore the call.
+
+This call should not be claimed.
+
+39      reset has occurred. This is a call made by the MOS after a reset (CTRL+BREAK). Its main use is to inform the Econet ROM (NFS) that it can claim NMIs.
+
+40      unknown configure option. This is a call made by the MOS when a *CONFIGURE command has been executed with an option which it does not recognise.
+
+This call can be used to provide extra commands, accessed through *CONFIGURE. On entry, the option text is in ASCII, starting at location (&00F2),Y, ending with &0D.
+
+41      unknown status option. This call is made by the MOS when a *STATUS command has been executed with an option which it does not recognise.
+
+This call can be used to provide extra commands, accessed through *STATUS. On entry, the option text is in ASCII, starting at location (&00F2),Y, ending with &0D.
+
+254     Tube system has initialised. This call is always made by the MOS after OSHWM has been set up in the I/O processor.
+
+This call is mainly used to inform the Tube code in the I/O processor that it can make use of the free memory above OSHWM and below screen memory (this code operates as if it were a language).
+
+255     Tube system about to initialise. This call is made by the MOS after a reset if the Tube hardware is active (ie fitted and enabled via *CONFIGURE TUBE), immediately before generating the Tube present message and initialising filing systems.
+
+ROMs should???Jon???
+
+Typical service call sequences
+--------------------------------
+
+Hard reset: (with and without 2nd proc)
+
+Soft reset:
+
+Selecting a language:
+
+Selecting a filing system:
+
+???Jon please supply me with the standard sequences of service calls issued by the MOS under these and any other well-defined transitions???
+
+7 Language ROMs
+-----------------
+
+Definition
+~~~~~~~~~~
+
+Language ROMs are paged ROMs with a language entry point and a ROM type with bit 6 set. A language ROM need not contain a programming language, but can contain any machine code program that is independent of other languages and can be selected as a language.
+
+The standard language ROMs in the Eros system are:
+
+BBC BASIC interpreter               - BASIC
+versatile screen based text editor  - EDIT
+the VIEW wordprocessor              - WORD
+the VIEW spreadsheet                - SHEET
+[handwritten addition, with arrow to the list above: "and TERMINAL ?"]
+
+Selection of languages
+~~~~~~~~~~~~~~~~~~~~~~~
+
+There is only ever one language selected at a time.
+
+When the computer is turned on or reset (CTRL+BREAK), the MOS selects the language previously defined as the bootable language using *CONFIGURE LANG <socket>. If the ROM in this socket is not a language according to ROM type bit 6, (see above) or has been disabled using *UNPLUG, the computer will select the MOS command line interpreter as the current language???Jon???.
+
+Languages should only ever be selected through the MOS, using OSBYTE 142. This is call is made by the MOS (eg during a reset), or can be made by the user, as OSBYTE 142 or *FX142,<socket>.
+
+Languages are usually designed so that they can also be selected by name, using a *command (eg *EDIT) as this is more convenient for the user. To support this, the language ROM's service code should respond to service call 4 (unrecognised *command) by checking the *command against its selection command. If the *command matches or is an acceptable abbreviation (eg *ED. for EDIT) for the selection command, the language should select itself using OSBYTE 142. Note that OSBYTE 142 never returns to the calling code, so that registers need not be preserved. The ROM can tell which socket it is in by reading &00F4 (or X, on entry to the service call). Languages MUST NOT select themselves by simply jumping to their language entry during a service call.
+
+Once a language is selected as the current language its facilities become available. It remains the current language until another is selected, as described above. The facilities of a language (other than those provided by service calls) are not available unless it is the current language.
+
+The only language that is not selected in this way is BASIC, which has not got a service entry and is selected directly by the MOS in response to *BASIC.
+
+When it starts up a language, the MOS performs the following:
+
+    Stores the number of the socket containing the language so that it can reselect the language after a soft break (BREAK)
+
+    Clears the screen???Jon???
+
+    Displays the ROM title string (stored in the ROM header)
+
+    Sets the error message pointer to the start of the version string in the ROM header (if present) otherwise to the start of the copyright message
+
+    If the Tube is active, copies the language code into the second processor, adjusting for any relocation address
+
+    Enters the language at its entry point, or causes the microprocessor in the second processor to enter it, if appropriate
+
+Languages should normally respond to the following service calls:
+
+    4 (selection using *name)
+
+    9 (*HELP)
+
+    2 and 34 (dynamic workspace in main and hidden RAM)*
+
+    36, 254 and 255.*
+
+    ???Jon are these* for f/s only???
+
+Writing language code
+~~~~~~~~~~~~~~~~~~~~~~
+
+The language code may be written in 65Cx2 assembly language or in the appropriate language for the intended second processor (eg Z80 or 32016), although the language ROM service code must always be written in 65Cx2 assembly language.
+
+The language is entered by jumping (JMP) to the language entry point defined in the ROM header as the last stage in selecting the language. Languages cannot exit ie they should not attempt to return to the code calling them by using an RTS; they can only be exited by explicit selection of another language (OSBYTE 142).
+
+The design of most of the language code is up to the designer, but the following initial processing should be performed by all languages.
+
+On entry, the language should first set up its data areas, initialising the stack pointer (usually to the top of the stack, eg LDX #FF:TXS). The current language has use of the stack and exclusive ownership of the following memory locations:
+
+    &0000-&00BF (language page zero workspace) - Locations &0070-&00BF are reserved by Acorn approved languages for user machine code
+
+    &0400-&07FF (main language workspace)
+
+    OSHWM - HIMEM (program space) - these two addresses can be read using OSBYTE 131 and 132 respectively
+
+It should then change the BRKV vector to point to its error handling routine. This routine should normally indicate the nature of the error in some way (eg by printing an error message or code), tidy up after the error, then jump to a safe high level entry point in the language such as the keyboard input loop. This does not require an extended vector, as the MOS will always select the current language before indirecting through BRKV.
+
+Finally, it must enable IRQ interrupts (CLI) or the MOS will not work correctly.
+
+???Jon can you suggest any more for a general outline???
+
+8 Filing systems
+----------------
+
+Definition
+~~~~~~~~~~
+
+Filing system ROMs contain the code to read, write and maintain data held on a filing system (on tape, disc, cartridges or other ROMs, Econet file servers, etc). The standard filing systems are:
+
+ADFS (disc)
+CFS  (tape)
+RFS  (ROMs and cartridges)
+
+Selecting filing systems
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Filing system ROMs may be told to select themselves in any of the three following ways:
+
+    by a service call 4 with the unrecognised *command its selection command
+
+    by service call 18 with Y = its filing system number
+
+    by service call 3 with either no key pressed, or a key pressed which is defined as this filing system's selection key
+
+Unlike a language ROM, a filing system takes the steps required to select itself directly. These are described below.
+
+Writing filing system code
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Filing system code must always be written in 65Cx2 assembly language, as filing systems are never executed by a second I/O processor.
+
+Filing system ROMs consist of a header, service code, filing system initialisation and filing system facility routines.
+
+The ROM header is described above. The filing system should respond to the following service calls:
+
+    1 (static workspace, main memory)
+    2 (dynamic workspace, main memory)
+    3 (selection via keyboard)
+    4 (selection via *name)
+    9 (HELP)
+    10 (claim static workspace)
+    15 (filing system vectors claimed)
+    16 (about to close SPOOL/EXEC files)
+    18 (initialise filing system)
+    33 (static workspace, hidden RAM) (or 1)
+    34 (dynamic workspace, hidden RAM) (or 2)
+    35 (top of static workspace)
+    36 (indicate dynamic workspace)
+    37 (filing system information)
+    38 (close all files)
+    39 (reset)
+
+When the filing system ROM is initialised, which will always be seen as service call 18 by the ROM, it should perform the following initialisation:
+
+    call OSFSC with A=6 to allow the previous filing system to close down gracefully
+
+    set up the filing system extended vectors to point to the appropriate routines in the ROM
+
+    make service call 15, to warn all the paged ROMs that the filing system vectors have changed
+
+    restore all files that were left open when this filing system was last shut down
+
+    Note: OSFSC is a vector without a normal entry point, so to call it you must emulate the non-existent instruction "JSR (&021E)", by JSRing to "JMP (&021E)".
+
+    Filing system facilities are mainly accessed through the filing system vectors set up during initialisation. See >>>Section ?: Filing systems, for details of these routines and vectors.
+
+    The current filing system has shared use of the stack (with the current language and MOS, etc) and exclusive ownership of the following memory locations:
+
+    &00A0-&00A7 (NMI workspace) but only while it has ownership of NMIs (see service calls 11 and 12)
+
+    &00A8-&00AF (utilities workspace) but only when the filing system code is accessed via a *command
+
+    &00B0-&00BF (filing system scratch space) - data in these locations may not be preserved between filing system calls, and should not be used by interrupt routines
+
+    &00C0-&00CF (filing system workspace) - data here is preserved between filing system calls as long as the filing system remains selected and the static workspace is not claimed
+
+    &0D00-&0D5F (NMI code space) - if the filing system uses NMIs, it should place the code to service them here after claiming the space with service call 12. If this code has to change the ROM select register to read from the filing system ROM, it must restore the register contents before exiting.
+
+    static workspace, after claiming it (see service calls 1 and 33)
+
+    dynamic workspace (see service calls 2 and 34)
+
+9 Service ROMs
+--------------
+
+Definition
+~~~~~~~~~~
+
+Service ROMs are paged ROMs that provide facilities in response to service requests by the MOS and cannot be selected as the current language or filing system.
+
+The HELP system is implemented as a service ROM, providing most of its facilities in response to service call 24.
+
+Selection
+~~~~~~~~~
+
+Service ROMs are only entered by service calls, and should not normally remain selected.
+
+Writing service code ROMs
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Service ROMs have a header and service code.
+
+The ROM header should not have a language entry point.
+
+The service code is no different in principle to that in language or filing system ROMs, but as it is the only way to access the ROM's facilities, it will normally be far more extensive.
+
+10 RFS file ROMs
+----------------
+
+Definition
+~~~~~~~~~~
+
+RFS ROMs are the storage medium read by the ROM filing system.
+
+Selection
+~~~~~~~~~
+
+RFS file ROMs should only respond to service calls 13 and 14; they are not selected so there is no specific initialisation code.
+
+Writing ROM filing system ROMs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+RFS ROM headers have no language entry; all processing is accessed through the service entry, in response to calls 13 and 14 only
+
+    13 (RFS initialise)
+    14 (RFS byte get)
+
+The response the RFS file ROM should make to these service calls is described above.
